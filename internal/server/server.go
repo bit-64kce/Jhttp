@@ -1,0 +1,236 @@
+package server
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/textproto"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Httpheader struct {
+	Host, UserAgent, Accept string
+}
+
+type Request struct {
+	Method, Target, Path, Version string
+	Header                        textproto.MIMEHeader
+	Query                         url.Values
+	Body                          map[string]any
+}
+
+type Responseheader struct {
+	Date                                                 time.Time
+	Server                                               string
+	Contenttype, Contentlength, CacheControl, Connection string
+}
+
+type Response struct {
+	Version, Statuscode, Status string
+	Header                      Responseheader
+	Body                        map[string]any
+}
+
+type Querystring struct{}
+
+var validMethods = map[string]bool{
+	"GET":     true,
+	"POST":    true,
+	"PUT":     true,
+	"PATCH":   true,
+	"DELETE":  true,
+	"HEAD":    true,
+	"OPTIONS": true,
+}
+
+func validMethod(m string) bool {
+	return validMethods[m]
+}
+
+func handleConn(c net.Conn, route map[string]map[string]func(r *Request, c net.Conn)) {
+	defer func() {
+		if p := recover(); p != nil {
+			log.Printf("panic recovered: %v", p)
+			internal := NewResponse("500", "Internal Server Error", map[string]any{
+				"error":   "internal_server_error",
+				"message": "An unexpected error occurred. Please try again later.",
+			})
+			Createresponse(&internal, c)
+		}
+		if err := c.Close(); err != nil {
+			log.Printf("close error: %v", err)
+		}
+	}()
+
+	if err := c.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		log.Printf("set read deadline error: %v", err)
+	}
+
+	reader := bufio.NewReader(c)
+	r, err := parseRequest(reader)
+	if err != nil {
+		log.Printf("parse error: %v", err)
+		bad := NewResponse("400", "Bad Request", map[string]any{
+			"error":   "bad_request",
+			"message": err.Error(),
+		})
+		Createresponse(&bad, c)
+		return
+	}
+
+	router(&r, c, route)
+}
+
+type Jsonbody struct {
+	Name, Email string
+}
+
+func parseRequest(r *bufio.Reader) (Request, error) {
+	request := Request{}
+
+	tp := textproto.NewReader(r)
+
+	requestLine, err := tp.ReadLine()
+	if err != nil {
+		return request, fmt.Errorf("failed to read request line: %w", err)
+	}
+
+	fields := strings.Fields(requestLine)
+	if len(fields) != 3 {
+		return request, fmt.Errorf("malformed request line: %q", requestLine)
+	}
+
+	request.Method = fields[0]
+	request.Target = fields[1]
+	request.Version = fields[2]
+
+	if !validMethod(request.Method) {
+		return request, fmt.Errorf("unsupported method: %s", request.Method)
+	}
+
+	pathAndQuery := strings.SplitN(request.Target, "?", 2)
+	request.Path = pathAndQuery[0]
+	if request.Path == "" {
+		return request, fmt.Errorf("empty request target")
+	}
+	if len(pathAndQuery) == 2 {
+		query, err := url.ParseQuery(pathAndQuery[1])
+		if err != nil {
+			return request, fmt.Errorf("malformed query string: %w", err)
+		}
+		request.Query = query
+	} else {
+		request.Query = url.Values{}
+	}
+
+	request.Header, err = tp.ReadMIMEHeader()
+	if err != nil && err != io.EOF {
+		return request, fmt.Errorf("failed to read headers: %w", err)
+	}
+
+	if request.Method != "GET" && request.Method != "DELETE" && request.Method != "HEAD" && request.Method != "OPTIONS" {
+		length := request.Header.Get("Content-Length")
+		var bodyBytes []byte
+		if length != "" {
+			n, err := strconv.Atoi(length)
+			if err != nil || n < 0 {
+				return request, fmt.Errorf("invalid Content-Length: %q", length)
+			}
+			bodyBytes = make([]byte, n)
+			if _, err := io.ReadFull(r, bodyBytes); err != nil {
+				return request, fmt.Errorf("failed to read body: %w", err)
+			}
+		}
+		if len(bodyBytes) > 0 {
+			var m map[string]any
+			if err := json.Unmarshal(bodyBytes, &m); err != nil {
+				return request, fmt.Errorf("invalid JSON body: %w", err)
+			}
+			request.Body = m
+		}
+	}
+
+	return request, nil
+}
+
+func router(r *Request, c net.Conn, route map[string]map[string]func(r *Request, c net.Conn)) {
+	methods, pathExists := route[r.Path]
+	if !pathExists {
+		notFound := NewResponse("404", "Not Found", map[string]any{
+			"error":   "not_found",
+			"message": "The requested resource could not be found.",
+		})
+		Createresponse(&notFound, c)
+		return
+	}
+
+	handler, methodExists := methods[r.Method]
+	if !methodExists {
+		methodNotAllowed := NewResponse("405", "Method Not Allowed", map[string]any{
+			"error":   "method_not_allowed",
+			"message": "The requested method is not allowed for this resource.",
+		})
+		Createresponse(&methodNotAllowed, c)
+		return
+	}
+
+	handler(r, c)
+}
+
+func NewResponse(statuscode, status string, body map[string]any) Response {
+	data, _ := json.Marshal(body)
+	return Response{
+		Version:    "HTTP/1.1",
+		Statuscode: statuscode,
+		Status:     status,
+		Header: Responseheader{
+			Date:          time.Now().UTC(),
+			Server:        "myserver/1.0",
+			Contenttype:   "application/json",
+			Contentlength: strconv.Itoa(len(data)),
+			CacheControl:  "no-cache",
+			Connection:    "close",
+		},
+		Body: body,
+	}
+}
+
+func createroute() map[string]map[string]func(r *Request, c net.Conn) {
+	urlmp := make(map[string]map[string]func(r *Request, c net.Conn))
+	urlmp["/api/v1/users"] = make(map[string]func(r *Request, c net.Conn))
+
+	urlmp["/api/v1/users"]["GET"] = func(r *Request, c net.Conn) {
+		Users(r, c)
+	}
+	urlmp["/api/v1/users"]["POST"] = func(r *Request, c net.Conn) {
+		Signup(r, c)
+	}
+
+	return urlmp
+}
+
+func Run(addr string) error {
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("failed to listen on %s: %w", addr, err)
+	}
+	defer listener.Close()
+
+	route := createroute()
+	fmt.Printf("server up and running on %s\n", addr)
+
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			log.Printf("accept error: %v", err)
+			continue
+		}
+		go handleConn(conn, route)
+	}
+}

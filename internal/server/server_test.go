@@ -1,0 +1,272 @@
+package server
+
+import (
+	"bufio"
+	"encoding/json"
+	"net"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func readConn(t *testing.T, c net.Conn) string {
+	t.Helper()
+	buf := make([]byte, 4096)
+	if err := c.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	n, err := c.Read(buf)
+	if err != nil {
+		t.Fatalf("read error: %v", err)
+	}
+	return string(buf[:n])
+}
+
+func TestValidMethod(t *testing.T) {
+	for _, m := range []string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"} {
+		if !validMethod(m) {
+			t.Errorf("validMethod(%q) = false, want true", m)
+		}
+	}
+	if validMethod("BREW") {
+		t.Error("validMethod(\"BREW\") = true, want false")
+	}
+	if validMethod("") {
+		t.Error("validMethod(\"\") = true, want false")
+	}
+}
+
+func TestParseRequestValidGET(t *testing.T) {
+	raw := "GET /api/v1/users?limit=10 HTTP/1.1\r\nHost: api.example.com\r\nUser-Agent: test/1.0\r\n\r\n"
+	r, err := parseRequest(bufio.NewReader(strings.NewReader(raw)))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if r.Method != "GET" {
+		t.Errorf("Method = %q, want GET", r.Method)
+	}
+	if r.Path != "/api/v1/users" {
+		t.Errorf("Path = %q, want /api/v1/users", r.Path)
+	}
+	if r.Target != "/api/v1/users?limit=10" {
+		t.Errorf("Target = %q, want /api/v1/users?limit=10", r.Target)
+	}
+	if got := r.Query.Get("limit"); got != "10" {
+		t.Errorf("Query[limit] = %q, want 10", got)
+	}
+	if got := r.Header.Get("Host"); got != "api.example.com" {
+		t.Errorf("Header[Host] = %q, want api.example.com", got)
+	}
+	if r.Body != nil {
+		t.Errorf("Body = %v, want nil for GET", r.Body)
+	}
+}
+
+func TestParseRequestValidPOSTWithBody(t *testing.T) {
+	body := `{"name":"Ada","email":"ada@example.com"}`
+	raw := "POST /api/v1/users HTTP/1.1\r\n" +
+		"Host: x\r\n" +
+		"Content-Type: application/json\r\n" +
+		"Content-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body
+
+	r, err := parseRequest(bufio.NewReader(strings.NewReader(raw)))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if r.Method != "POST" {
+		t.Errorf("Method = %q, want POST", r.Method)
+	}
+	if r.Body == nil {
+		t.Fatal("Body is nil, want parsed JSON")
+	}
+	if got := r.Body["name"]; got != "Ada" {
+		t.Errorf("Body[name] = %v, want Ada", got)
+	}
+	if got := r.Body["email"]; got != "ada@example.com" {
+		t.Errorf("Body[email] = %v, want ada@example.com", got)
+	}
+}
+
+func TestParseRequestMalformedLine(t *testing.T) {
+	_, err := parseRequest(bufio.NewReader(strings.NewReader("GARBAGE\r\n\r\n")))
+	if err == nil {
+		t.Fatal("expected error for malformed request line, got nil")
+	}
+}
+
+func TestParseRequestMissingFields(t *testing.T) {
+	_, err := parseRequest(bufio.NewReader(strings.NewReader("GET /only\r\n\r\n")))
+	if err == nil {
+		t.Fatal("expected error for request line with <3 fields, got nil")
+	}
+}
+
+func TestParseRequestUnsupportedMethod(t *testing.T) {
+	_, err := parseRequest(bufio.NewReader(strings.NewReader("BREW /coffee HTTP/1.1\r\n\r\n")))
+	if err == nil {
+		t.Fatal("expected error for unsupported method, got nil")
+	}
+}
+
+func TestParseRequestEmptyTarget(t *testing.T) {
+	_, err := parseRequest(bufio.NewReader(strings.NewReader("GET  HTTP/1.1\r\n\r\n")))
+	if err == nil {
+		t.Fatal("expected error for empty target, got nil")
+	}
+}
+
+func TestParseRequestInvalidContentLength(t *testing.T) {
+	raw := "POST /x HTTP/1.1\r\nContent-Length: abc\r\n\r\n"
+	_, err := parseRequest(bufio.NewReader(strings.NewReader(raw)))
+	if err == nil {
+		t.Fatal("expected error for invalid Content-Length, got nil")
+	}
+}
+
+func TestParseRequestInvalidJSON(t *testing.T) {
+	raw := "POST /x HTTP/1.1\r\nContent-Length: 5\r\n\r\nnotjson"
+	_, err := parseRequest(bufio.NewReader(strings.NewReader(raw)))
+	if err == nil {
+		t.Fatal("expected error for invalid JSON, got nil")
+	}
+}
+
+func TestNewResponse(t *testing.T) {
+	body := map[string]any{"message": "hi"}
+	resp := NewResponse("201", "Created", body)
+	if resp.Statuscode != "201" {
+		t.Errorf("Statuscode = %q, want 201", resp.Statuscode)
+	}
+	if resp.Status != "Created" {
+		t.Errorf("Status = %q, want Created", resp.Status)
+	}
+	data, _ := json.Marshal(body)
+	if resp.Header.Contentlength != strconv.Itoa(len(data)) {
+		t.Errorf("Contentlength = %q, want %d", resp.Header.Contentlength, len(data))
+	}
+	if resp.Header.Server != "myserver/1.0" {
+		t.Errorf("Server = %q, want myserver/1.0", resp.Header.Server)
+	}
+}
+
+func TestCreateroute(t *testing.T) {
+	route := createroute()
+	if _, ok := route["/api/v1/users"]["GET"]; !ok {
+		t.Error("expected GET /api/v1/users route to exist")
+	}
+	if _, ok := route["/api/v1/users"]["POST"]; !ok {
+		t.Error("expected POST /api/v1/users route to exist")
+	}
+	if _, ok := route["/api/v1/users"]["DELETE"]; ok {
+		t.Error("did not expect DELETE /api/v1/users route to exist")
+	}
+}
+
+func TestRouterNotFound(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+
+	go func() {
+		router(&Request{Method: "GET", Path: "/nope"}, server, createroute())
+	}()
+
+	resp := readConn(t, client)
+	if !strings.Contains(resp, "404 Not Found") {
+		t.Errorf("expected 404 Not Found, got %q", resp)
+	}
+}
+
+func TestRouterMethodNotAllowed(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+
+	go func() {
+		router(&Request{Method: "PUT", Path: "/api/v1/users"}, server, createroute())
+	}()
+
+	resp := readConn(t, client)
+	if !strings.Contains(resp, "405 Method Not Allowed") {
+		t.Errorf("expected 405 Method Not Allowed, got %q", resp)
+	}
+}
+
+func TestRouterDispatch(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+
+	done := make(chan string, 1)
+	route := map[string]map[string]func(r *Request, c net.Conn){
+		"/api/v1/users": {
+			"GET": func(r *Request, c net.Conn) {
+				done <- r.Path
+			},
+		},
+	}
+
+	go router(&Request{Method: "GET", Path: "/api/v1/users"}, server, route)
+
+	select {
+	case p := <-done:
+		if p != "/api/v1/users" {
+			t.Errorf("handler received path %q, want /api/v1/users", p)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler was not called")
+	}
+}
+
+func TestHandleConnValidRequest(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+
+	go handleConn(server, createroute())
+
+	if _, err := client.Write([]byte("GET /api/v1/users HTTP/1.1\r\nHost: x\r\n\r\n")); err != nil {
+		t.Fatalf("write error: %v", err)
+	}
+	resp := readConn(t, client)
+	if !strings.Contains(resp, "200 Success") {
+		t.Errorf("expected 200 Success, got %q", resp)
+	}
+}
+
+func TestHandleConnBadRequest(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+
+	go handleConn(server, createroute())
+
+	if _, err := client.Write([]byte("GARBAGE\r\n\r\n")); err != nil {
+		t.Fatalf("write error: %v", err)
+	}
+	resp := readConn(t, client)
+	if !strings.Contains(resp, "400 Bad Request") {
+		t.Errorf("expected 400 Bad Request, got %q", resp)
+	}
+}
+
+func TestHandleConnPanicRecovery(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+
+	route := createroute()
+	route["/panic"] = map[string]func(r *Request, c net.Conn){
+		"GET": func(r *Request, c net.Conn) {
+			panic("boom")
+		},
+	}
+
+	go handleConn(server, route)
+
+	if _, err := client.Write([]byte("GET /panic HTTP/1.1\r\nHost: x\r\n\r\n")); err != nil {
+		t.Fatalf("write error: %v", err)
+	}
+	resp := readConn(t, client)
+	if !strings.Contains(resp, "500 Internal Server Error") {
+		t.Errorf("expected 500 Internal Server Error, got %q", resp)
+	}
+}
