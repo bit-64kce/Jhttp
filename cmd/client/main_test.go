@@ -27,7 +27,7 @@ func TestConnSuccess(t *testing.T) {
 	}()
 
 	req := "POST /api/v1/users HTTP/1.1\r\nHost: api.example.com\r\n\r\n"
-	if err := conn(client, req); err != nil {
+	if err := sendRequest(client, req); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -42,7 +42,7 @@ func TestConnEmptyResponse(t *testing.T) {
 		server.Close()
 	}()
 
-	err := conn(client, "GET /api/v1/users HTTP/1.1\r\nHost: x\r\n\r\n")
+	err := sendRequest(client, "GET /api/v1/users HTTP/1.1\r\nHost: x\r\n\r\n")
 	if err == nil {
 		t.Fatal("expected error for empty response, got nil")
 	}
@@ -56,7 +56,7 @@ func TestConnWriteError(t *testing.T) {
 	server.Close()
 	defer client.Close()
 
-	err := conn(client, "GET /api/v1/users HTTP/1.1\r\nHost: x\r\n\r\n")
+	err := sendRequest(client, "GET /api/v1/users HTTP/1.1\r\nHost: x\r\n\r\n")
 	if err == nil {
 		t.Fatal("expected write error, got nil")
 	}

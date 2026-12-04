@@ -12,7 +12,7 @@ import (
 
 func Signup(r *Request, c net.Conn) {
 	body := map[string]any{
-		"message": "Hello world",
+		"message": "You have logged in",
 	}
 	Found := NewResponse("200", "Success", body)
 	Createresponse(&Found, c)
@@ -20,7 +20,15 @@ func Signup(r *Request, c net.Conn) {
 
 func Users(r *Request, c net.Conn) {
 	body := map[string]any{
-		"message": "Hello world",
+		"message": "These are the users",
+	}
+	Found := NewResponse("200", "Success", body)
+	Createresponse(&Found, c)
+}
+
+func Login(r *Request, c net.Conn) {
+	body := map[string]any{
+		"message": "You have signed in successfully",
 	}
 	Found := NewResponse("200", "Success", body)
 	Createresponse(&Found, c)

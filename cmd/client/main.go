@@ -11,7 +11,7 @@ import (
 
 type Httprequest struct{}
 
-func conn(c net.Conn, req string) error {
+func sendRequest(c net.Conn, req string) error {
 	buf := bufio.NewWriter(c)
 	if _, err := buf.Write([]byte(req)); err != nil {
 		return fmt.Errorf("write error: %w", err)
@@ -54,7 +54,7 @@ func main() {
 
 	fmt.Println("ready to send")
 
-	if err := conn(dial, request); err != nil {
+	if err := sendRequest(dial, request); err != nil {
 		fmt.Println("request error:", err)
 		os.Exit(1)
 	}

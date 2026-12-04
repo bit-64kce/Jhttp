@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"time"
 )
+
+type Role string
 
 type Httpheader struct {
 	Host, UserAgent, Accept string
@@ -49,8 +52,14 @@ var validMethods = map[string]bool{
 	"OPTIONS": true,
 }
 
+var errHTTPVersionNotSupported = errors.New("http version not supported")
+
 func validMethod(m string) bool {
 	return validMethods[m]
+}
+
+func validateVersion(m string) bool {
+	return m == "HTTP/1.1"
 }
 
 func handleConn(c net.Conn, route map[string]map[string]func(r *Request, c net.Conn)) {
@@ -76,6 +85,14 @@ func handleConn(c net.Conn, route map[string]map[string]func(r *Request, c net.C
 	r, err := parseRequest(reader)
 	if err != nil {
 		log.Printf("parse error: %v", err)
+		if errors.Is(err, errHTTPVersionNotSupported) {
+			notSupported := NewResponse("505", "HTTP Version Not Supported", map[string]any{
+				"error":   "http_version_not_supported",
+				"message": err.Error(),
+			})
+			Createresponse(&notSupported, c)
+			return
+		}
 		bad := NewResponse("400", "Bad Request", map[string]any{
 			"error":   "bad_request",
 			"message": err.Error(),
@@ -112,6 +129,10 @@ func parseRequest(r *bufio.Reader) (Request, error) {
 
 	if !validMethod(request.Method) {
 		return request, fmt.Errorf("unsupported method: %s", request.Method)
+	}
+
+	if !validateVersion(request.Version) {
+		return request, fmt.Errorf("%w: %s", errHTTPVersionNotSupported, request.Version)
 	}
 
 	pathAndQuery := strings.SplitN(request.Target, "?", 2)
@@ -204,12 +225,16 @@ func NewResponse(statuscode, status string, body map[string]any) Response {
 func createroute() map[string]map[string]func(r *Request, c net.Conn) {
 	urlmp := make(map[string]map[string]func(r *Request, c net.Conn))
 	urlmp["/api/v1/users"] = make(map[string]func(r *Request, c net.Conn))
+	urlmp["/api/v1/login"] = make(map[string]func(r *Request, c net.Conn))
 
 	urlmp["/api/v1/users"]["GET"] = func(r *Request, c net.Conn) {
 		Users(r, c)
 	}
 	urlmp["/api/v1/users"]["POST"] = func(r *Request, c net.Conn) {
 		Signup(r, c)
+	}
+	urlmp["/api/v1/login"]["POST"] = func(r *Request, c net.Conn) {
+		Login(r, c)
 	}
 
 	return urlmp
