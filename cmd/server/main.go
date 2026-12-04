@@ -2,7 +2,6 @@ package main
 
 import (
 	"log"
-
 	"myhttpdemo/internal/server"
 )
 
