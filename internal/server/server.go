@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,7 +53,10 @@ var validMethods = map[string]bool{
 	"OPTIONS": true,
 }
 
-var errHTTPVersionNotSupported = errors.New("http version not supported")
+var (
+	errHTTPVersionNotSupported                  = errors.New("http version not supported")
+	errHTTPecondingandcontentlengthNotSupported = errors.New("cannot have both Transfer-Encoding & Contentlength available")
+)
 
 func validMethod(m string) bool {
 	return validMethods[m]
@@ -60,6 +64,45 @@ func validMethod(m string) bool {
 
 func validateVersion(m string) bool {
 	return m == "HTTP/1.1"
+}
+
+func readChunkedBody(r *bufio.Reader) ([]byte, error) {
+	var buf bytes.Buffer
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return nil, err
+		}
+		line = strings.TrimSpace(line)
+		if i := strings.IndexByte(line, ';'); i >= 0 {
+			line = line[:i]
+		}
+		size, err := strconv.ParseInt(line, 16, 64)
+		if err != nil || size < 0 {
+			return nil, fmt.Errorf("invalid chunk size %q", line)
+		}
+		if size == 0 {
+			for {
+				t, err := r.ReadString('\n')
+				if err != nil {
+					return nil, err
+				}
+				if t == "\r\n" || t == "\n" {
+					break
+				}
+			}
+			break
+		}
+		chunk := make([]byte, size)
+		if _, err := io.ReadFull(r, chunk); err != nil {
+			return nil, err
+		}
+		buf.Write(chunk)
+		if _, err := r.Discard(2); err != nil {
+			return nil, err
+		}
+	}
+	return buf.Bytes(), nil
 }
 
 func handleConn(c net.Conn, route map[string]map[string]func(r *Request, c net.Conn)) {
@@ -93,6 +136,16 @@ func handleConn(c net.Conn, route map[string]map[string]func(r *Request, c net.C
 			Createresponse(&notSupported, c)
 			return
 		}
+
+		if errors.Is(err, errHTTPecondingandcontentlengthNotSupported) {
+			notSupported := NewResponse("400", "Bad Request", map[string]any{
+				"error":   "cannot have both Transfer-Encoding and Contentlength in Httpheader",
+				"message": err.Error(),
+			})
+			Createresponse(&notSupported, c)
+			return
+
+		}
 		bad := NewResponse("400", "Bad Request", map[string]any{
 			"error":   "bad_request",
 			"message": err.Error(),
@@ -100,7 +153,6 @@ func handleConn(c net.Conn, route map[string]map[string]func(r *Request, c net.C
 		Createresponse(&bad, c)
 		return
 	}
-
 	router(&r, c, route)
 }
 
@@ -156,9 +208,21 @@ func parseRequest(r *bufio.Reader) (Request, error) {
 	}
 
 	if request.Method != "GET" && request.Method != "DELETE" && request.Method != "HEAD" && request.Method != "OPTIONS" {
+		encd := request.Header.Get("Transfer-Encoding")
 		length := request.Header.Get("Content-Length")
+		if encd != "" && length != "" {
+			return request, fmt.Errorf("both Transfer-Encoding and Content-Length are set")
+		}
+
 		var bodyBytes []byte
-		if length != "" {
+		switch {
+		case encd == "chunked":
+			b, err := readChunkedBody(r)
+			if err != nil {
+				return request, fmt.Errorf("failed to read chunked body: %w", err)
+			}
+			bodyBytes = b
+		case length != "":
 			n, err := strconv.Atoi(length)
 			if err != nil || n < 0 {
 				return request, fmt.Errorf("invalid Content-Length: %q", length)
