@@ -30,19 +30,6 @@ type Request struct {
 	Rawbody                       string
 }
 
-type Responseheader struct {
-	Date                                                 time.Time
-	Server                                               string
-	Contenttype, Contentlength, CacheControl, Connection string
-}
-
-type Response struct {
-	Version, Statuscode, Status string
-	Header                      Responseheader
-	Body                        map[string]any
-	Rawbody                     string
-}
-
 type Querystring struct{}
 
 var validMethods = map[string]bool{
@@ -128,11 +115,12 @@ func handleConn(c net.Conn, route map[string]map[string]func(r *Request, c net.C
 	defer func() {
 		if p := recover(); p != nil {
 			log.Printf("panic recovered: %v", p)
-			internal := NewResponse("500", "Internal Server Error", map[string]any{
+			internal := NewResponse("500", map[string]any{
 				"error":   "internal_server_error",
 				"message": "An unexpected error occurred. Please try again later.",
-			})
+			}, nil)
 			Createresponse(&internal, c)
+
 		}
 		if err := c.Close(); err != nil {
 			log.Printf("close error: %v", err)
@@ -148,44 +136,44 @@ func handleConn(c net.Conn, route map[string]map[string]func(r *Request, c net.C
 	if err != nil {
 		log.Printf("parse error: %v", err)
 		if errors.Is(err, errHTTPVersionNotSupported) {
-			notSupported := NewResponse("505", "HTTP Version Not Supported", map[string]any{
+			notSupported := NewResponse("505", map[string]any{
 				"error":   "http_version_not_supported",
 				"message": err.Error(),
-			})
+			}, &r)
 			Createresponse(&notSupported, c)
 			return
 		}
 
 		if errors.Is(err, errHTTPecondingandcontentlengthNotSupported) {
-			notSupported := NewResponse("400", "Bad Request", map[string]any{
+			notSupported := NewResponse("400", map[string]any{
 				"error":   "cannot have both Transfer-Encoding and Contentlength in Httpheader",
 				"message": err.Error(),
-			})
+			}, &r)
 			Createresponse(&notSupported, c)
 			return
 
 		}
 		if errors.Is(err, errHTTPMaxBodySize) {
-			notSupported := NewResponse("413", "Bad Request", map[string]any{
+			notSupported := NewResponse("413", map[string]any{
 				"error":   "Content too large",
 				"message": err.Error(),
-			})
+			}, &r)
 			Createresponse(&notSupported, c)
 			return
 
 		}
 		if errors.Is(err, errHTTPMaxHeaderSize) {
-			tooLarge := NewResponse("431", "Request Header Fields Too Large", map[string]any{
+			tooLarge := NewResponse("431", map[string]any{
 				"error":   "request_header_fields_too_large",
 				"message": err.Error(),
-			})
+			}, &r)
 			Createresponse(&tooLarge, c)
 			return
 		}
-		bad := NewResponse("400", "Bad Request", map[string]any{
+		bad := NewResponse("400", map[string]any{
 			"error":   "bad_request",
 			"message": err.Error(),
-		})
+		}, &r)
 		Createresponse(&bad, c)
 		return
 	}
@@ -318,43 +306,25 @@ func parseRequest(r *bufio.Reader) (Request, error) {
 func router(r *Request, c net.Conn, route map[string]map[string]func(r *Request, c net.Conn)) {
 	methods, pathExists := route[r.Path]
 	if !pathExists {
-		notFound := NewResponse("404", "Not Found", map[string]any{
+		notFound := NewResponse("404", map[string]any{
 			"error":   "not_found",
 			"message": "The requested resource could not be found.",
-		})
+		}, r)
 		Createresponse(&notFound, c)
 		return
 	}
 
 	handler, methodExists := methods[r.Method]
 	if !methodExists {
-		methodNotAllowed := NewResponse("405", "Method Not Allowed", map[string]any{
+		methodNotAllowed := NewResponse("405", map[string]any{
 			"error":   "method_not_allowed",
 			"message": "The requested method is not allowed for this resource.",
-		})
+		}, r)
 		Createresponse(&methodNotAllowed, c)
 		return
 	}
 
 	handler(r, c)
-}
-
-func NewResponse(statuscode, status string, body map[string]any) Response {
-	data, _ := json.Marshal(body)
-	return Response{
-		Version:    "HTTP/1.1",
-		Statuscode: statuscode,
-		Status:     status,
-		Header: Responseheader{
-			Date:          time.Now().UTC(),
-			Server:        "myserver/1.0",
-			Contenttype:   "application/json",
-			Contentlength: strconv.Itoa(len(data)),
-			CacheControl:  "no-cache",
-			Connection:    "close",
-		},
-		Body: body,
-	}
 }
 
 func createroute() map[string]map[string]func(r *Request, c net.Conn) {

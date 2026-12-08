@@ -245,12 +245,12 @@ func TestParseRequestBodyContentType(t *testing.T) {
 
 func TestNewResponse(t *testing.T) {
 	body := map[string]any{"message": "hi"}
-	resp := NewResponse("201", "Created", body)
-	if resp.Statuscode != "201" {
-		t.Errorf("Statuscode = %q, want 201", resp.Statuscode)
+	resp := NewResponse("200", body, nil)
+	if resp.Statuscode != "200" {
+		t.Errorf("Statuscode = %q, want 200", resp.Statuscode)
 	}
-	if resp.Status != "Created" {
-		t.Errorf("Status = %q, want Created", resp.Status)
+	if resp.Status != "OK" {
+		t.Errorf("Status = %q, want OK", resp.Status)
 	}
 	data, _ := json.Marshal(body)
 	if resp.Header.Contentlength != strconv.Itoa(len(data)) {
@@ -340,8 +340,8 @@ func TestHandleConnValidRequest(t *testing.T) {
 		t.Fatalf("write error: %v", err)
 	}
 	resp := readConn(t, client)
-	if !strings.Contains(resp, "200 Success") {
-		t.Errorf("expected 200 Success, got %q", resp)
+	if !strings.Contains(resp, "200 OK") {
+		t.Errorf("expected 200 OK, got %q", resp)
 	}
 }
 
