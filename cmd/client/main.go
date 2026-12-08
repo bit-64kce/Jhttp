@@ -11,7 +11,7 @@ import (
 
 type Httprequest struct{}
 
-func sendRequest(c net.Conn, req string) error {
+func Conn(c net.Conn, req string) error {
 	buf := bufio.NewWriter(c)
 	if _, err := buf.Write([]byte(req)); err != nil {
 		return fmt.Errorf("write error: %w", err)
@@ -40,6 +40,7 @@ func main() {
 		"Host: api.example.com\r\n" +
 		"User-Agent: myclient/1.0\r\n" +
 		"Accept: application/json\r\n" +
+		"Connection: keep-alive\r\n" +
 		"Content-Type: application/json\r\n" +
 		"Content-Length: 40\r\n" +
 		"\r\n" +
@@ -54,7 +55,7 @@ func main() {
 
 	fmt.Println("ready to send")
 
-	if err := sendRequest(dial, request); err != nil {
+	if err := Conn(dial, request); err != nil {
 		fmt.Println("request error:", err)
 		os.Exit(1)
 	}

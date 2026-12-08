@@ -38,6 +38,18 @@ var Responsemessage = map[string]string{
 
 func NewResponse(statuscode string, body map[string]any, req *Request) Response {
 	data, _ := json.Marshal(body)
+
+	contenttype := "application/json"
+	connection := "close"
+	if req != nil {
+		if ct := req.Header.Get("Accept"); ct != "" {
+			contenttype = ct
+		}
+		if conn := req.Header.Get("Connection"); conn != "" {
+			connection = conn
+		}
+	}
+
 	return Response{
 		Version:    "HTTP/1.1",
 		Statuscode: statuscode,
@@ -45,10 +57,10 @@ func NewResponse(statuscode string, body map[string]any, req *Request) Response 
 		Header: Responseheader{
 			Date:          time.Now().UTC(),
 			Server:        "myserver/1.0",
-			Contenttype:   "application/json",
+			Contenttype:   contenttype,
 			Contentlength: strconv.Itoa(len(data)),
 			CacheControl:  "no-cache",
-			Connection:    "close",
+			Connection:    connection,
 		},
 		Body: body,
 		Req:  req,
@@ -91,8 +103,8 @@ func Createresponse(r *Response, c net.Conn) {
 	headerLines := "Content-Type: " + r.Header.Contenttype + "\r\n" +
 		"Content-Length: " + strconv.Itoa(len(body)) + "\r\n" +
 		"Cache-Control: " + r.Header.CacheControl + "\r\n" +
-		"Connection: " + r.Header.Connection + "\r\n" +
-		"Server: " + r.Header.Server + "\r\n" +
+		"Connection: " + r.Header.Connection + "\r\n"
+	headerLines += "Server: " + r.Header.Server + "\r\n" +
 		"Date: " + r.Header.Date.UTC().Format(http.TimeFormat) + "\r\n"
 
 	res := statusLine + headerLines + "\r\n"

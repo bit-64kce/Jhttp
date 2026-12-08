@@ -120,64 +120,74 @@ func handleConn(c net.Conn, route map[string]map[string]func(r *Request, c net.C
 				"message": "An unexpected error occurred. Please try again later.",
 			}, nil)
 			Createresponse(&internal, c)
-
 		}
 		if err := c.Close(); err != nil {
 			log.Printf("close error: %v", err)
 		}
 	}()
 
-	if err := c.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
-		log.Printf("set read deadline error: %v", err)
-	}
-
 	reader := bufio.NewReader(c)
-	r, err := parseRequest(reader)
-	if err != nil {
-		log.Printf("parse error: %v", err)
-		if errors.Is(err, errHTTPVersionNotSupported) {
-			notSupported := NewResponse("505", map[string]any{
-				"error":   "http_version_not_supported",
-				"message": err.Error(),
-			}, &r)
-			Createresponse(&notSupported, c)
+
+	for {
+		if err := c.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+			log.Printf("set read deadline error: %v", err)
 			return
 		}
 
-		if errors.Is(err, errHTTPecondingandcontentlengthNotSupported) {
-			notSupported := NewResponse("400", map[string]any{
-				"error":   "cannot have both Transfer-Encoding and Contentlength in Httpheader",
-				"message": err.Error(),
-			}, &r)
-			Createresponse(&notSupported, c)
-			return
+		r, err := parseRequest(reader)
+		if err != nil {
+			log.Printf("parse error: %v", err)
+			if errors.Is(err, errHTTPVersionNotSupported) {
+				notSupported := NewResponse("505", map[string]any{
+					"error":   "http_version_not_supported",
+					"message": err.Error(),
+				}, &r)
+				Createresponse(&notSupported, c)
+				return
+			}
 
-		}
-		if errors.Is(err, errHTTPMaxBodySize) {
-			notSupported := NewResponse("413", map[string]any{
-				"error":   "Content too large",
+			if errors.Is(err, errHTTPecondingandcontentlengthNotSupported) {
+				notSupported := NewResponse("400", map[string]any{
+					"error":   "cannot have both Transfer-Encoding and Contentlength in Httpheader",
+					"message": err.Error(),
+				}, &r)
+				Createresponse(&notSupported, c)
+				return
+			}
+			if errors.Is(err, errHTTPMaxBodySize) {
+				notSupported := NewResponse("413", map[string]any{
+					"error":   "Content too large",
+					"message": err.Error(),
+				}, &r)
+				Createresponse(&notSupported, c)
+				return
+			}
+			if errors.Is(err, errHTTPMaxHeaderSize) {
+				tooLarge := NewResponse("431", map[string]any{
+					"error":   "request_header_fields_too_large",
+					"message": err.Error(),
+				}, &r)
+				Createresponse(&tooLarge, c)
+				return
+			}
+			bad := NewResponse("400", map[string]any{
+				"error":   "bad_request",
 				"message": err.Error(),
 			}, &r)
-			Createresponse(&notSupported, c)
+			Createresponse(&bad, c)
 			return
+		}
 
-		}
-		if errors.Is(err, errHTTPMaxHeaderSize) {
-			tooLarge := NewResponse("431", map[string]any{
-				"error":   "request_header_fields_too_large",
-				"message": err.Error(),
-			}, &r)
-			Createresponse(&tooLarge, c)
+		router(&r, c, route)
+
+		if !isKeepAlive(r) {
 			return
 		}
-		bad := NewResponse("400", map[string]any{
-			"error":   "bad_request",
-			"message": err.Error(),
-		}, &r)
-		Createresponse(&bad, c)
-		return
 	}
-	router(&r, c, route)
+}
+
+func isKeepAlive(r Request) bool {
+	return strings.EqualFold(r.Header.Get("Connection"), "keep-alive")
 }
 
 type Jsonbody struct {

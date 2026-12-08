@@ -421,3 +421,40 @@ func TestHandleConnHeaderTooLarge(t *testing.T) {
 		t.Errorf("expected 431 Request Header Fields Too Large, got %q", resp)
 	}
 }
+
+func TestHandleConnKeepAlive(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+
+	go handleConn(server, createroute())
+
+	req := "GET /api/v1/users HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n\r\n"
+
+	if _, err := client.Write([]byte(req)); err != nil {
+		t.Fatalf("write req1: %v", err)
+	}
+	resp1 := readConn(t, client)
+	if !strings.Contains(resp1, "200 OK") {
+		t.Errorf("resp1: expected 200 OK, got %q", resp1)
+	}
+	if !strings.Contains(resp1, "Connection: keep-alive") {
+		t.Errorf("resp1: expected Connection: keep-alive, got %q", resp1)
+	}
+
+	if _, err := client.Write([]byte(req)); err != nil {
+		t.Fatalf("write req2: %v", err)
+	}
+	resp2 := readConn(t, client)
+	if !strings.Contains(resp2, "200 OK") {
+		t.Errorf("resp2: expected 200 OK on reused connection, got %q", resp2)
+	}
+
+	closeReq := "GET /api/v1/users HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+	if _, err := client.Write([]byte(closeReq)); err != nil {
+		t.Fatalf("write close req: %v", err)
+	}
+	resp3 := readConn(t, client)
+	if !strings.Contains(resp3, "200 OK") {
+		t.Errorf("resp3: expected 200 OK, got %q", resp3)
+	}
+}
