@@ -125,10 +125,80 @@ func TestParseRequestInvalidContentLength(t *testing.T) {
 }
 
 func TestParseRequestInvalidJSON(t *testing.T) {
-	raw := "POST /x HTTP/1.1\r\nContent-Length: 5\r\n\r\nnotjson"
+	raw := "POST /x HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 7\r\n\r\nnotjson"
 	_, err := parseRequest(bufio.NewReader(strings.NewReader(raw)))
 	if err == nil {
 		t.Fatal("expected error for invalid JSON, got nil")
+	}
+}
+
+func TestParseRequestBodyContentType(t *testing.T) {
+	tests := []struct {
+		name        string
+		contentType string
+		body        string
+		check       func(t *testing.T, r Request)
+	}{
+		{
+			name:        "application/json",
+			contentType: "application/json",
+			body:        `{"name":"Ada","email":"ada@example.com"}`,
+			check: func(t *testing.T, r Request) {
+				if r.Body == nil {
+					t.Fatal("Body is nil, want parsed JSON map")
+				}
+				if got := r.Body["name"]; got != "Ada" {
+					t.Errorf("Body[name] = %v, want Ada", got)
+				}
+				if got := r.Body["email"]; got != "ada@example.com" {
+					t.Errorf("Body[email] = %v, want ada@example.com", got)
+				}
+			},
+		},
+		{
+			name:        "application/x-www-form-urlencoded",
+			contentType: "application/x-www-form-urlencoded",
+			body:        "name=Ada&email=ada%40example.com",
+			check: func(t *testing.T, r Request) {
+				if r.Body == nil {
+					t.Fatal("Body is nil, want parsed form map")
+				}
+				if got := r.Body["name"]; got != "Ada" {
+					t.Errorf("Body[name] = %v, want Ada", got)
+				}
+				if got := r.Body["email"]; got != "ada@example.com" {
+					t.Errorf("Body[email] = %v, want ada@example.com", got)
+				}
+			},
+		},
+		{
+			name:        "text/plain",
+			contentType: "text/plain",
+			body:        "hello world",
+			check: func(t *testing.T, r Request) {
+				if got := r.Rawbody; got != "hello world" {
+					t.Errorf("Rawbody = %q, want %q", got, "hello world")
+				}
+				if r.Body != nil {
+					t.Errorf("Body = %v, want nil for text/plain", r.Body)
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := "POST /api/v1/users HTTP/1.1\r\n" +
+				"Host: x\r\n" +
+				"Content-Type: " + tt.contentType + "\r\n" +
+				"Content-Length: " + strconv.Itoa(len(tt.body)) + "\r\n\r\n" + tt.body
+
+			r, err := parseRequest(bufio.NewReader(strings.NewReader(raw)))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			tt.check(t, r)
+		})
 	}
 }
 

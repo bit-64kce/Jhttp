@@ -27,6 +27,7 @@ type Request struct {
 	Header                        textproto.MIMEHeader
 	Query                         url.Values
 	Body                          map[string]any
+	Rawbody                       string
 }
 
 type Responseheader struct {
@@ -39,6 +40,7 @@ type Response struct {
 	Version, Statuscode, Status string
 	Header                      Responseheader
 	Body                        map[string]any
+	Rawbody                     string
 }
 
 type Querystring struct{}
@@ -232,12 +234,36 @@ func parseRequest(r *bufio.Reader) (Request, error) {
 				return request, fmt.Errorf("failed to read body: %w", err)
 			}
 		}
+
 		if len(bodyBytes) > 0 {
-			var m map[string]any
-			if err := json.Unmarshal(bodyBytes, &m); err != nil {
-				return request, fmt.Errorf("invalid JSON body: %w", err)
+			headerctype := request.Header.Get("Content-Type")
+			switch {
+			case headerctype == "application/x-www-form-urlencoded":
+				m, err := url.ParseQuery(string(bodyBytes))
+				if err != nil {
+					return request, fmt.Errorf("Invalid query string:%w", err)
+				}
+				body := make(map[string]any, len(m))
+				for k, v := range m {
+					if len(v) == 1 {
+						body[k] = v[0] // single value -> string
+					} else {
+						body[k] = v // multiple values -> []string
+					}
+				}
+				request.Body = body
+
+			case headerctype == "text/plain":
+				m := string(bodyBytes)
+				request.Rawbody = m
+
+			case headerctype == "application/json":
+				var m map[string]any
+				if err := json.Unmarshal(bodyBytes, &m); err != nil {
+					return request, fmt.Errorf("invalid JSON body: %w", err)
+				}
+				request.Body = m
 			}
-			request.Body = m
 		}
 	}
 
