@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"net"
 	"strconv"
 	"strings"
@@ -129,6 +130,46 @@ func TestParseRequestInvalidJSON(t *testing.T) {
 	_, err := parseRequest(bufio.NewReader(strings.NewReader(raw)))
 	if err == nil {
 		t.Fatal("expected error for invalid JSON, got nil")
+	}
+}
+
+func TestParseRequestBodyTooLarge(t *testing.T) {
+	raw := "POST /x HTTP/1.1\r\nContent-Length: " + strconv.Itoa(maxBodySize+1) + "\r\n\r\n"
+	_, err := parseRequest(bufio.NewReader(strings.NewReader(raw)))
+	if !errors.Is(err, errHTTPMaxBodySize) {
+		t.Fatalf("expected errHTTPMaxBodySize, got %v", err)
+	}
+}
+
+func TestParseRequestHeaderTooLarge(t *testing.T) {
+	raw := "POST /x HTTP/1.1\r\nX-Large: " + strings.Repeat("a", maxHeaderSize+1) + "\r\n\r\n"
+	_, err := parseRequest(bufio.NewReader(strings.NewReader(raw)))
+	if !errors.Is(err, errHTTPMaxHeaderSize) {
+		t.Fatalf("expected errHTTPMaxHeaderSize, got %v", err)
+	}
+}
+
+func TestParseRequestBodyAndHeaderTooLarge(t *testing.T) {
+	raw := "POST /x HTTP/1.1\r\n" +
+		"X-Large: " + strings.Repeat("a", maxHeaderSize+1) + "\r\n" +
+		"Content-Length: " + strconv.Itoa(maxBodySize+1) + "\r\n\r\n"
+	_, err := parseRequest(bufio.NewReader(strings.NewReader(raw)))
+	if !errors.Is(err, errHTTPMaxHeaderSize) {
+		t.Fatalf("expected errHTTPMaxHeaderSize (header checked first), got %v", err)
+	}
+}
+
+func TestParseRequestSizesWithinLimits(t *testing.T) {
+	raw := "POST /x HTTP/1.1\r\n" +
+		"X-Ok: " + strings.Repeat("a", 100) + "\r\n" +
+		"Content-Type: text/plain\r\n" +
+		"Content-Length: 5\r\n\r\nhello"
+	r, err := parseRequest(bufio.NewReader(strings.NewReader(raw)))
+	if err != nil {
+		t.Fatalf("expected no error within limits, got %v", err)
+	}
+	if r.Rawbody != "hello" {
+		t.Errorf("Rawbody = %q, want hello", r.Rawbody)
 	}
 }
 
@@ -338,5 +379,45 @@ func TestHandleConnPanicRecovery(t *testing.T) {
 	resp := readConn(t, client)
 	if !strings.Contains(resp, "500 Internal Server Error") {
 		t.Errorf("expected 500 Internal Server Error, got %q", resp)
+	}
+}
+
+func TestHandleConnBodyTooLarge(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+
+	go handleConn(server, createroute())
+
+	body := strings.Repeat("a", maxBodySize+1)
+	req := "POST /x HTTP/1.1\r\n" +
+		"Host: x\r\n" +
+		"Transfer-Encoding: chunked\r\n" +
+		"Content-Type: text/plain\r\n\r\n" +
+		strconv.FormatInt(int64(len(body)), 16) + "\r\n" +
+		body + "\r\n" +
+		"0\r\n\r\n"
+
+	if _, err := client.Write([]byte(req)); err != nil {
+		t.Fatalf("write error: %v", err)
+	}
+	resp := readConn(t, client)
+	if !strings.Contains(resp, "413") {
+		t.Errorf("expected 413, got %q", resp)
+	}
+}
+
+func TestHandleConnHeaderTooLarge(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+
+	go handleConn(server, createroute())
+
+	req := "POST /x HTTP/1.1\r\nX-Large: " + strings.Repeat("a", maxHeaderSize+1) + "\r\n\r\n"
+	if _, err := client.Write([]byte(req)); err != nil {
+		t.Fatalf("write error: %v", err)
+	}
+	resp := readConn(t, client)
+	if !strings.Contains(resp, "431 Request Header Fields Too Large") {
+		t.Errorf("expected 431 Request Header Fields Too Large, got %q", resp)
 	}
 }

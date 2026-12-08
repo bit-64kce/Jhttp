@@ -55,10 +55,16 @@ var validMethods = map[string]bool{
 	"OPTIONS": true,
 }
 
+const maxBodySize = 1 * 1024 * 1024
+
 var (
 	errHTTPVersionNotSupported                  = errors.New("http version not supported")
 	errHTTPecondingandcontentlengthNotSupported = errors.New("cannot have both Transfer-Encoding & Contentlength available")
+	errHTTPMaxBodySize                          = errors.New("content Too Large")
+	errHTTPMaxHeaderSize                        = errors.New("header Too Large")
 )
+
+const maxHeaderSize = 10 * 1024
 
 func validMethod(m string) bool {
 	return validMethods[m]
@@ -66,6 +72,17 @@ func validMethod(m string) bool {
 
 func validateVersion(m string) bool {
 	return m == "HTTP/1.1"
+}
+
+func headerSize(h textproto.MIMEHeader) int {
+	size := 0
+	for k, vs := range h {
+		size += len(k)
+		for _, v := range vs {
+			size += len(v)
+		}
+	}
+	return size
 }
 
 func readChunkedBody(r *bufio.Reader) ([]byte, error) {
@@ -148,6 +165,23 @@ func handleConn(c net.Conn, route map[string]map[string]func(r *Request, c net.C
 			return
 
 		}
+		if errors.Is(err, errHTTPMaxBodySize) {
+			notSupported := NewResponse("413", "Bad Request", map[string]any{
+				"error":   "Content too large",
+				"message": err.Error(),
+			})
+			Createresponse(&notSupported, c)
+			return
+
+		}
+		if errors.Is(err, errHTTPMaxHeaderSize) {
+			tooLarge := NewResponse("431", "Request Header Fields Too Large", map[string]any{
+				"error":   "request_header_fields_too_large",
+				"message": err.Error(),
+			})
+			Createresponse(&tooLarge, c)
+			return
+		}
 		bad := NewResponse("400", "Bad Request", map[string]any{
 			"error":   "bad_request",
 			"message": err.Error(),
@@ -209,6 +243,10 @@ func parseRequest(r *bufio.Reader) (Request, error) {
 		return request, fmt.Errorf("failed to read headers: %w", err)
 	}
 
+	if size := headerSize(request.Header); size > maxHeaderSize {
+		return request, fmt.Errorf("%w: %d exceeds maximum %d", errHTTPMaxHeaderSize, size, maxHeaderSize)
+	}
+
 	if request.Method != "GET" && request.Method != "DELETE" && request.Method != "HEAD" && request.Method != "OPTIONS" {
 		encd := request.Header.Get("Transfer-Encoding")
 		length := request.Header.Get("Content-Length")
@@ -229,10 +267,17 @@ func parseRequest(r *bufio.Reader) (Request, error) {
 			if err != nil || n < 0 {
 				return request, fmt.Errorf("invalid Content-Length: %q", length)
 			}
+			if n > maxBodySize {
+				return request, fmt.Errorf("%w: %d exceeds maximum %d", errHTTPMaxBodySize, n, maxBodySize)
+			}
 			bodyBytes = make([]byte, n)
 			if _, err := io.ReadFull(r, bodyBytes); err != nil {
 				return request, fmt.Errorf("failed to read body: %w", err)
 			}
+		}
+
+		if len(bodyBytes) > maxBodySize {
+			return request, fmt.Errorf("%w: body exceeds maximum %d", errHTTPMaxBodySize, maxBodySize)
 		}
 
 		if len(bodyBytes) > 0 {
