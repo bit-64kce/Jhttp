@@ -7,6 +7,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -456,5 +457,54 @@ func TestHandleConnKeepAlive(t *testing.T) {
 	resp3 := readConn(t, client)
 	if !strings.Contains(resp3, "200 OK") {
 		t.Errorf("resp3: expected 200 OK, got %q", resp3)
+	}
+}
+
+type closeRecordingConn struct {
+	net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (c *closeRecordingConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+func TestHandleConnKeepAliveCloseBehavior(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+
+	rec := &closeRecordingConn{Conn: server, closed: make(chan struct{})}
+	go handleConn(rec, createroute())
+
+	req := "GET /api/v1/users HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n\r\n"
+	if _, err := client.Write([]byte(req)); err != nil {
+		t.Fatalf("write keep-alive req: %v", err)
+	}
+	resp := readConn(t, client)
+	if !strings.Contains(resp, "200 OK") {
+		t.Fatalf("expected 200 OK, got %q", resp)
+	}
+
+	select {
+	case <-rec.closed:
+		t.Fatal("c.Close() called for keep-alive connection, want not called")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	closeReq := "GET /api/v1/users HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+	if _, err := client.Write([]byte(closeReq)); err != nil {
+		t.Fatalf("write close req: %v", err)
+	}
+	resp = readConn(t, client)
+	if !strings.Contains(resp, "200 OK") {
+		t.Fatalf("expected 200 OK, got %q", resp)
+	}
+
+	select {
+	case <-rec.closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("c.Close() not called for Connection: close")
 	}
 }
