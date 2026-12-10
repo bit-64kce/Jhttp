@@ -73,6 +73,20 @@ func headerSize(h textproto.MIMEHeader) int {
 	return size
 }
 
+func isHexDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+// readChunkedBody reads an HTTP/1.1 chunked body while enforcing maxBodySize incrementally.
 func readChunkedBody(r *bufio.Reader) ([]byte, error) {
 	var buf bytes.Buffer
 	for {
@@ -80,9 +94,15 @@ func readChunkedBody(r *bufio.Reader) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		line = strings.TrimSpace(line)
+		if !strings.HasSuffix(line, "\r\n") {
+			return nil, fmt.Errorf("invalid chunk size line ending")
+		}
 		if i := strings.IndexByte(line, ';'); i >= 0 {
 			line = line[:i]
+		}
+		line = strings.TrimSpace(line)
+		if !isHexDigits(line) {
+			return nil, fmt.Errorf("invalid chunk size %q", line)
 		}
 		size, err := strconv.ParseInt(line, 16, 64)
 		if err != nil || size < 0 {
@@ -100,13 +120,18 @@ func readChunkedBody(r *bufio.Reader) ([]byte, error) {
 			}
 			break
 		}
-		chunk := make([]byte, size)
-		if _, err := io.ReadFull(r, chunk); err != nil {
+		if size > int64(maxBodySize)-int64(buf.Len()) {
+			return nil, fmt.Errorf("%w: chunked body exceeds maximum %d", errHTTPMaxBodySize, maxBodySize)
+		}
+		if _, err := io.CopyN(&buf, r, size); err != nil {
 			return nil, err
 		}
-		buf.Write(chunk)
-		if _, err := r.Discard(2); err != nil {
+		var crlf [2]byte
+		if _, err := io.ReadFull(r, crlf[:]); err != nil {
 			return nil, err
+		}
+		if crlf != [2]byte{'\r', '\n'} {
+			return nil, fmt.Errorf("invalid chunk terminator %q", crlf)
 		}
 	}
 	return buf.Bytes(), nil

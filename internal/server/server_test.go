@@ -134,6 +134,94 @@ func TestParseRequestInvalidJSON(t *testing.T) {
 	}
 }
 
+func TestParseRequestChunkedBody(t *testing.T) {
+	t.Run("multiple chunks within limit", func(t *testing.T) {
+		raw := "POST /x HTTP/1.1\r\n" +
+			"Transfer-Encoding: chunked\r\n" +
+			"Content-Type: text/plain\r\n\r\n" +
+			"5;ext=1\r\nhello\r\n" +
+			"6 ;foo=bar\r\n world\r\n" +
+			"0\r\n\r\n"
+		r, err := parseRequest(bufio.NewReader(strings.NewReader(raw)))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if r.Rawbody != "hello world" {
+			t.Errorf("Rawbody = %q, want %q", r.Rawbody, "hello world")
+		}
+	})
+
+	t.Run("exact maxBodySize succeeds", func(t *testing.T) {
+		half := maxBodySize / 2
+		part1 := strings.Repeat("a", half)
+		part2 := strings.Repeat("b", maxBodySize-half)
+		raw := "POST /x HTTP/1.1\r\n" +
+			"Transfer-Encoding: chunked\r\n" +
+			"Content-Type: text/plain\r\n\r\n" +
+			strconv.FormatInt(int64(len(part1)), 16) + "\r\n" + part1 + "\r\n" +
+			strconv.FormatInt(int64(len(part2)), 16) + "\r\n" + part2 + "\r\n" +
+			"0\r\n\r\n"
+		r, err := parseRequest(bufio.NewReader(strings.NewReader(raw)))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(r.Rawbody) != maxBodySize {
+			t.Errorf("len(Rawbody) = %d, want %d", len(r.Rawbody), maxBodySize)
+		}
+	})
+
+	t.Run("rejects oversized chunk size without reading payload", func(t *testing.T) {
+		raw := "POST /x HTTP/1.1\r\n" +
+			"Transfer-Encoding: chunked\r\n\r\n" +
+			strconv.FormatInt(int64(maxBodySize)+1, 16) + "\r\n"
+		_, err := parseRequest(bufio.NewReader(strings.NewReader(raw)))
+		if !errors.Is(err, errHTTPMaxBodySize) {
+			t.Fatalf("expected errHTTPMaxBodySize, got %v", err)
+		}
+	})
+
+	t.Run("rejects cumulative chunks exceeding maxBodySize", func(t *testing.T) {
+		half := maxBodySize / 2
+		part1 := strings.Repeat("a", half)
+		rem := maxBodySize - half + 1
+		raw := "POST /x HTTP/1.1\r\n" +
+			"Transfer-Encoding: chunked\r\n\r\n" +
+			strconv.FormatInt(int64(len(part1)), 16) + "\r\n" + part1 + "\r\n" +
+			strconv.FormatInt(int64(rem), 16) + "\r\n"
+		_, err := parseRequest(bufio.NewReader(strings.NewReader(raw)))
+		if !errors.Is(err, errHTTPMaxBodySize) {
+			t.Fatalf("expected errHTTPMaxBodySize, got %v", err)
+		}
+	})
+
+	t.Run("rejects invalid chunk terminator", func(t *testing.T) {
+		for _, term := range []string{"XX", "\n0"} {
+			raw := "POST /x HTTP/1.1\r\n" +
+				"Transfer-Encoding: chunked\r\n\r\n" +
+				"5\r\nhello" + term + "0\r\n\r\n"
+			if _, err := parseRequest(bufio.NewReader(strings.NewReader(raw))); err == nil {
+				t.Errorf("term %q: expected error, got nil", term)
+			}
+		}
+	})
+
+	t.Run("rejects invalid chunk size lines", func(t *testing.T) {
+		cases := []string{
+			"5\nhello\r\n0\r\n\r\n",
+			"+5\r\nhello\r\n0\r\n\r\n",
+			"5_0\r\n",
+			"zz\r\n",
+			"\r\n",
+		}
+		for _, body := range cases {
+			raw := "POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n" + body
+			if _, err := parseRequest(bufio.NewReader(strings.NewReader(raw))); err == nil {
+				t.Errorf("body %q: expected error, got nil", body)
+			}
+		}
+	})
+}
+
 func TestParseRequestBodyTooLarge(t *testing.T) {
 	raw := "POST /x HTTP/1.1\r\nContent-Length: " + strconv.Itoa(maxBodySize+1) + "\r\n\r\n"
 	_, err := parseRequest(bufio.NewReader(strings.NewReader(raw)))
@@ -424,9 +512,9 @@ func TestHandleConnBodyTooLarge(t *testing.T) {
 		body + "\r\n" +
 		"0\r\n\r\n"
 
-	if _, err := client.Write([]byte(req)); err != nil {
-		t.Fatalf("write error: %v", err)
-	}
+	go func() {
+		_, _ = client.Write([]byte(req))
+	}()
 	resp := readConn(t, client)
 	if !strings.Contains(resp, "413") {
 		t.Errorf("expected 413, got %q", resp)
