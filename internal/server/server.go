@@ -28,6 +28,7 @@ type Request struct {
 	Query                         url.Values
 	Body                          map[string]any
 	Rawbody                       string
+	PathParams                    map[string]string
 }
 
 type Querystring struct{}
@@ -314,8 +315,8 @@ func parseRequest(r *bufio.Reader) (Request, error) {
 }
 
 func router(r *Request, c net.Conn, route map[string]map[string]func(r *Request, c net.Conn)) {
-	methods, pathExists := route[r.Path]
-	if !pathExists {
+	handler, params, pathFound := matchRoute(r.Path, r.Method, route)
+	if !pathFound {
 		notFound := NewResponse("404", map[string]any{
 			"error":   "not_found",
 			"message": "The requested resource could not be found.",
@@ -324,8 +325,7 @@ func router(r *Request, c net.Conn, route map[string]map[string]func(r *Request,
 		return
 	}
 
-	handler, methodExists := methods[r.Method]
-	if !methodExists {
+	if handler == nil {
 		methodNotAllowed := NewResponse("405", map[string]any{
 			"error":   "method_not_allowed",
 			"message": "The requested method is not allowed for this resource.",
@@ -334,13 +334,59 @@ func router(r *Request, c net.Conn, route map[string]map[string]func(r *Request,
 		return
 	}
 
+	r.PathParams = params
 	handler(r, c)
+}
+
+func matchRoute(path, method string, route map[string]map[string]func(r *Request, c net.Conn)) (func(r *Request, c net.Conn), map[string]string, bool) {
+	if methods, ok := route[path]; ok {
+		return methods[method], map[string]string{}, true
+	}
+
+	pathSegs := splitPath(path)
+	for pattern, methods := range route {
+		if !strings.Contains(pattern, "{") {
+			continue
+		}
+		patSegs := splitPath(pattern)
+		if len(patSegs) != len(pathSegs) {
+			continue
+		}
+
+		params := map[string]string{}
+		matched := true
+		for i, seg := range patSegs {
+			if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
+				params[strings.Trim(seg, "{}")] = pathSegs[i]
+			} else if seg != pathSegs[i] {
+				matched = false
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+
+		return methods[method], params, true
+	}
+
+	return nil, nil, false
+}
+
+func splitPath(p string) []string {
+	trimmed := strings.Trim(p, "/")
+	if trimmed == "" {
+		return nil
+	}
+	return strings.Split(trimmed, "/")
 }
 
 func createroute() map[string]map[string]func(r *Request, c net.Conn) {
 	urlmp := make(map[string]map[string]func(r *Request, c net.Conn))
 	urlmp["/api/v1/users"] = make(map[string]func(r *Request, c net.Conn))
 	urlmp["/api/v1/login"] = make(map[string]func(r *Request, c net.Conn))
+	urlmp["/api/v1/users/{id}"] = make(map[string]func(r *Request, c net.Conn))
+	urlmp["/api/v1/login/{id}"] = make(map[string]func(r *Request, c net.Conn))
 
 	urlmp["/api/v1/users"]["GET"] = func(r *Request, c net.Conn) {
 		Users(r, c)
@@ -349,6 +395,13 @@ func createroute() map[string]map[string]func(r *Request, c net.Conn) {
 		Signup(r, c)
 	}
 	urlmp["/api/v1/login"]["POST"] = func(r *Request, c net.Conn) {
+		Login(r, c)
+	}
+	urlmp["/api/v1/users/{id}"]["POST"] = func(r *Request, c net.Conn) {
+		Signup(r, c)
+	}
+
+	urlmp["/api/v1/login/{id}"]["POST"] = func(r *Request, c net.Conn) {
 		Login(r, c)
 	}
 

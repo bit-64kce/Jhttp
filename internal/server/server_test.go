@@ -331,6 +331,32 @@ func TestRouterDispatch(t *testing.T) {
 	}
 }
 
+func TestRouterPathParam(t *testing.T) {
+	done := make(chan map[string]string, 1)
+	route := map[string]map[string]func(r *Request, c net.Conn){
+		"/api/v1/users/{id}": {
+			"GET": func(r *Request, c net.Conn) {
+				done <- r.PathParams
+			},
+		},
+	}
+
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+
+	go router(&Request{Method: "GET", Path: "/api/v1/users/42"}, server, route)
+
+	select {
+	case params := <-done:
+		if params["id"] != "42" {
+			t.Errorf("PathParams[id] = %q, want 42", params["id"])
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler was not called")
+	}
+}
+
 func TestHandleConnValidRequest(t *testing.T) {
 	client, server := net.Pipe()
 	defer client.Close()
