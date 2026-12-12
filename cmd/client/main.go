@@ -20,7 +20,7 @@ func Conn(c net.Conn, req string) error {
 		return fmt.Errorf("flush error: %w", err)
 	}
 
-	if err := c.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+	if err := c.SetReadDeadline(time.Now().Add(7 * time.Minute)); err != nil {
 		return fmt.Errorf("set read deadline: %w", err)
 	}
 
@@ -40,7 +40,7 @@ func main() {
 		"Host: api.example.com\r\n" +
 		"User-Agent: myclient/1.0\r\n" +
 		"Accept: application/json\r\n" +
-		"Connection: keep-alive\r\n" +
+		"Connection: close\r\n" +
 		"Content-Type: application/json\r\n" +
 		"Content-Length: 40\r\n" +
 		"\r\n" +
